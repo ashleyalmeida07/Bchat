@@ -1,290 +1,381 @@
 import React from "react"
-import Home from "./components/home"
-import DashBoard from "./screens/dashboard"
-import Scroll from "./components/leftscroll"
 import axios from "axios"
-import socketIOClient from "socket.io-client";
-const ENDPOINT = "http://localhost:8080"
-var socket = socketIOClient(ENDPOINT,{
-  transports: [ "websocket" ] 
+import socketIOClient from "socket.io-client"
+
+const ENDPOINT = "https://bchat-backend.loca.lt"
+var socket = socketIOClient(ENDPOINT, { 
+  transports: ["websocket"],
+  extraHeaders: {
+    "Bypass-Tunnel-Reminder": "true"
+  }
 })
 
+/* ── helpers ── */
+const initials = (name) => (name ? name.slice(0, 2).toUpperCase() : "?")
+const fmtTime  = (t)    => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+
 const App = () => {
-      
-    const [input, setInput] = React.useState("")
-    const [room, setRoom] = React.useState("")
-    const [user, setUser] = React.useState("")
-    const [elt, setelt] = React.useState([])
-    const [selt, setselt] = React.useState(null)
-    const [roomlist, setRoomlist] = React.useState([])
-    const [userlist, setUserlist] = React.useState([])
-    // const [suser, setSuser] = React.useState(null)
+  const [input,       setInput]       = React.useState("")
+  const [room,        setRoom]        = React.useState("")
+  const [user,        setUser]        = React.useState("")
+  const [messages,    setMessages]    = React.useState([])
+  const [newMsg,      setNewMsg]      = React.useState(null)
+  const [roomlist,    setRoomlist]    = React.useState([])
+  const [userlist,    setUserlist]    = React.useState([])
+  const [connected,   setConnected]   = React.useState(false)
+  const [img,         setImg]         = React.useState(null)
+  const [isBroadCast, setIsBroadCast] = React.useState(false)
+  const [toUser,      setToUser]      = React.useState("")
+  const [filter,      setFilter]      = React.useState("group") // "group" | "dm"
+  const msgEndRef = React.useRef(null)
 
-
-    
-    
-    React.useEffect(()=>{
-      socket.on("message",  msg =>{
+  // socket listeners
+  React.useEffect(() => {
+    socket.on("message", msg => {
+      try { setNewMsg(JSON.parse(msg)) } catch (_) {}
+    })
+    socket.on("roomusers", msg => {
+      try {
         const data = JSON.parse(msg)
-        setselt(data)
-      })
-      
-      socket.on('roomusers', msg =>{
-        let data = JSON.parse(msg)
-        const uniquedata = data.filter((elem, pos) => {
-          return data.indexOf(elem) == pos;
-      })
-        setUserlist(uniquedata)
-      })
+        setUserlist([...new Set(data)])
+      } catch (_) {}
+    })
+    socket.on("room", msg => {
+      try { setRoomlist(JSON.parse(msg)) } catch (_) {}
+    })
+    socket.on("log", msg => console.log("[socket]", msg))
+    return () => {
+      socket.off("message")
+      socket.off("roomusers")
+      socket.off("room")
+      socket.off("log")
+    }
+  }, [])
 
-      socket.on('room', msg =>{
-        const data = JSON.parse(msg)
-        // console.log(data)
-        setRoomlist(data)
-      })
+  React.useEffect(() => {
+    if (newMsg) setMessages(prev => [...prev, newMsg])
+  }, [newMsg])
 
-      
+  // auto scroll
+  React.useEffect(() => {
+    msgEndRef.current?.scrollIntoView({ behavior: "smooth" })
+  }, [messages])
 
-      socket.on('log', msg=> console.log(msg))
+  const connect = () => {
+    if (!user.trim()) { alert("Please enter a username"); return }
+    setConnected(true)
+    socket.emit("join", JSON.stringify({ room: room || "general", user }))
+    socket.emit("message", JSON.stringify({
+      time: new Date(), user: "", room: room || "general",
+      data: `${user} has joined the room`, type: "system",
+      broadcast: 0, unicast: false, toUser: ""
+    }))
+    axios.post(`${ENDPOINT}/chat`, { room: room || "general", user }, { headers: { "Bypass-Tunnel-Reminder": "true" } })
+      .then(res => { if (res.status === 200) setMessages(res.data) })
+      .catch(() => {})
+    if (!room) setRoom("general")
+  }
 
-      return ()=>{
-        socket.off('message')
-        socket.off('log')
-        socket.off('room')
-        socket.off('roomusers')
-      }
-    },[])
+  const loadDM = () => {
+    setFilter("dm")
+    axios.post(`${ENDPOINT}/chat/dm`, { room, user }, { headers: { "Bypass-Tunnel-Reminder": "true" } })
+      .then(res => { if (res.status === 200) setMessages(res.data) })
+      .catch(() => {})
+  }
 
+  const loadGroup = () => {
+    setFilter("group")
+    axios.post(`${ENDPOINT}/chat`, { room, user }, { headers: { "Bypass-Tunnel-Reminder": "true" } })
+      .then(res => { if (res.status === 200) setMessages(res.data) })
+      .catch(() => {})
+  }
 
-    React.useEffect(() => {
-      setelt([...elt, selt])
-    },[selt])
-    
-    const [connected, setConnected] = React.useState(false)
-    const [img, setImg] = React.useState(null)
-    const [isBroadCast, setIsBroadCast] = React.useState(false);
-    const [toUser, setToUser] = React.useState('');
-    const [dm ,setDm] = React.useState(false)
-    const [gm, setGm] = React.useState(true)
-    const send = () =>{
-      const isUnicast = !isBroadCast && (toUser!=='')
+  const send = () => {
+    const isUnicast = !isBroadCast && toUser.trim() !== ""
+    if (!room && !isBroadCast && !isUnicast) {
+      alert("Join a room, enable Broadcast, or specify a DM recipient")
+      return
+    }
 
-      if(room==="" && !isBroadCast && !isUnicast){
-        alert("Either Join a chatroom or Broadcast or use Direct Messaging")
-        return
-      }
-    
-    if(img){
-
-      //converting to base64
-      let reader = new FileReader();
+    if (img) {
+      const reader = new FileReader()
       reader.readAsDataURL(img)
-
-      reader.onload = () =>{
-        
-        const data = {
-          time: new Date(),
-          user: user,
-          room: room,
-          data: reader.result,
-          type: "image",
-          broadcast: Number(isBroadCast),
-          unicast: isUnicast,
-          toUser: toUser
-        }
-        socket.emit('message', JSON.stringify(data))
+      reader.onload = () => {
+        socket.emit("message", JSON.stringify({
+          time: new Date(), user, room, data: reader.result, type: "image",
+          broadcast: Number(isBroadCast), unicast: isUnicast, toUser
+        }))
         setImg(null)
       }
     }
 
-
-    if(input!==""){
-    
-      const data = {
-        time: new Date(),
-        user: user,
-        room: room,
-        data: input,
-        type: "text",
-        broadcast: Number(isBroadCast),
-        unicast: isUnicast,
-        toUser: toUser
-      }
-      socket.emit('message', JSON.stringify(data))
+    if (input.trim()) {
+      socket.emit("message", JSON.stringify({
+        time: new Date(), user, room, data: input, type: "text",
+        broadcast: Number(isBroadCast), unicast: isUnicast, toUser
+      }))
       setInput("")
       setToUser("")
-  }
-
-  }
-  const Connect = () => {
-    setConnected(true)
-    socket.emit('join',JSON.stringify({
-      room:room,
-      user:user, 
-    }))
-
-    socket.emit('message', JSON.stringify({
-      time: new Date(),
-      user: '',
-      room: room,
-      data: `${user} has joined the Room!!`,
-      type: "text",
-      broadcast: 0,
-      unicast: false,
-      toUser: ''
-    }))
-
-    axios.post('http://localhost:8080/chat', {room:room, user:user}).then(res =>{
-      console.log(res)
-      if(res.status===200)
-        setelt(res.data)
-    })
-  }
-
-  const getDM = async () =>{
-    if(user===""){
-      alert("Be a user first")
-      return
     }
-    setDm(!dm)
-    setGm(!gm)
-
-    try{
-    const res = await axios.post('http://localhost:8080/chat/dm', {room:room, user:user})
-    // fetch('',)
-    if(res.status===200)
-    setelt(res.data)
-    }catch(err){
-
-    }
-
-    
   }
-  const getGM = async () =>{
-    if(room===""){
-      alert("Join a room first")
-      return
-    }
-    setDm(!dm)
-    setGm(!gm)
 
-    try{
-      const res = await axios.post('http://localhost:8080/chat', {room:room, user:user})
-      console.log(res.data)
-      if(res.status===200)
-      setelt(res.data)
-      }catch(err){
-  
-      }
-  }
-  return (
+  const handleKey = (e) => { if (e.key === "Enter") send() }
 
-    // <DashBoard /> 
-    <div style={{fontFamily:"OpenSans", display:"flex", alignItems:"center", flexDirection:"column"}}>
-      <div className="App">
-      <h1 className="p-3"><strong><span style={{color:"blue"}}>B</span>Chat</strong> A Multi Room Chat Application</h1> 
-      </div>
-      <Scroll rooms={roomlist} users={userlist}/>
-      <h1 style={{color:"#820000"}}> Room Info </h1>
-      {!connected ?
-      <div>
-    <input value={user} onChange={e=> setUser(e.target.value)} placeholder="@Username" />
-    <input value={room} onChange={e=> setRoom(e.target.value)} placeholder="#Room" />
-    <button onClick={Connect}> Connect</button>
-    </div>
-        :
-        
-        <div>
-          <h4>Username: {user}</h4>
-          <h4>Room: {room}</h4>
-          <button onClick={()=> setConnected(false)}> Edit</button>
+  /* ── filtered messages ── */
+  const visibleMessages = messages.filter(m => {
+    if (!m) return false
+    if (filter === "dm")    return m.unicast
+    if (filter === "group") return !m.unicast
+    return true
+  })
+
+  /* ── JOIN SCREEN ── */
+  if (!connected) {
+    return (
+      <div className="app-shell" style={{ alignItems: "center", justifyContent: "center",
+        background: "radial-gradient(ellipse at 40% 40%, rgba(108,99,255,0.08) 0%, transparent 70%)" }}>
+        <div className="join-card">
+          <div className="join-card-icon">💬</div>
+          <h2>Join BChat</h2>
+          <p>Enter your username and a room name to start chatting in real-time.</p>
+
+          <div className="field-group">
+            <label className="field-label">Username</label>
+            <input
+              className="field-input"
+              placeholder="e.g. alice"
+              value={user}
+              onChange={e => setUser(e.target.value)}
+              onKeyDown={e => e.key === "Enter" && connect()}
+              autoFocus
+            />
           </div>
-      }
-      <div className = "login" style={{alignSelf:"flex-start", position:"absolute"}}>
-        <h2 style={{paddingBottom:"2.5rem"}}>Filtering</h2>
-        <div class="row rt">
-            <div class={`neumorphic  variation2 ${dm?"pressed neumorphic--pressed" : "notpressed"}`} role="button" style={{cursor:"pointer"}} style={{cursor:"pointer"}}
-            onClick={getDM}
-            > 
-              <h6>Get Direct Messages</h6>
-            </div>
-        </div>
-        <div class="row rt" style={{marginTop:5}}>
-            <div class={`neumorphic  variation2 ${gm?"pressed neumorphic--pressed" : "notpressed"}`} style={{cursor:"pointer"}}
-            onClick={getGM}
-            > 
-            <h6>Get Group Messages</h6>
-            </div>
+          <div className="field-group">
+            <label className="field-label">Room (optional)</label>
+            <input
+              className="field-input"
+              placeholder="e.g. general"
+              value={room}
+              onChange={e => setRoom(e.target.value)}
+              onKeyDown={e => e.key === "Enter" && connect()}
+            />
+          </div>
+          <button className="btn-primary" onClick={connect}>
+            Connect →
+          </button>
         </div>
       </div>
-    <h1 style={{color:"#820000"}}>Messages </h1>
-     
-     <div  style={{fontSize:"medium"}}>
+    )
+  }
 
-      <ul>
-        {
-          (elt.length===0)?
-          <li>No messages here</li>
-          :
-        elt
-        .filter(e=> e !==null)
-        .map(data => {
-        
-        if(dm && !data.unicast){
-          return
-        }
-        if(dm && data.data===`${user} has joined the Room!!`){
-          return
-        }
-        if (gm && data.unicast){
-          return
-        }
-        if(data.type==="text")
-          return <li key={data.time}>{new Date(data.time).toLocaleString()} - <span style={{color:"red"}}>{data.broadcast?`!!Global Broadcast!!`:(data.unicast?"!!Unicast!!":'!!Group Messaging!!')}</span> {data.user} {data.unicast?`-->${data.toUser}`:''} :- {data.data}</li>
-        return <li key={data.time}>{new Date(data.time).toLocaleString()} - <span style={{color:"red"}}>{data.broadcast?`!!Global Broadcast!!`:(data.unicast?"!!Unicast!!":'!!Group Messaging!!')}</span> {data.user} {data.unicast?`-->${data.toUser}`:''}:- <img src={data.data} height="256" width="300"/></li>
+  /* ── CHAT SCREEN ── */
+  return (
+    <div className="app-shell">
 
-        }
-        )}
-        </ul>
-      <hr />
-      <hr />
-     
-     </div>
+      {/* ── Sidebar ── */}
+      <aside className="sidebar">
+        <div className="sidebar-header">
+          <div className="brand">
+            <div className="brand-icon">💬</div>
+            <span className="brand-name"><span>B</span>Chat</span>
+          </div>
+          <div className="brand-tagline">Distributed · Real-time</div>
+        </div>
 
-      <div >
-    <label>Enter Message &nbsp;</label> 
-    <input value={input} onChange={e=> setInput(e.target.value)} placeholder="Enter Your Message" />
-      
-    <input type="file" onChange={e=> setImg(e.target.files[0])} placeholder="Upload image" id="upload-photo" style={{display:"none"}}/>
-    <label htmlFor="upload-photo">
-    {
-      img ? <div><span>{img.name} {Math.round(img.size/ (1024))} KB</span></div> : <div><h4 style={{fontFamily:"OpenSans"}}>Click to Upload Image</h4></div>
-            }
-    </label>
-    <br />
-    <br />
+        <div className="sidebar-section">
+          <div className="section-label">Rooms</div>
+          {roomlist.length === 0 && (
+            <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "8px 10px" }}>No rooms yet</div>
+          )}
+          {roomlist.map((r, i) => (
+            <div key={i} className="sidebar-item">
+              <span className="item-icon">#</span>
+              <span>{r}</span>
+              {r === room && <span className="item-dot" />}
+            </div>
+          ))}
 
-    <div>
-      <h4 style={{fontFamily:"OpenSans"}}>Optional Filters</h4>
-      <label >Broadcast? &nbsp;</label>
-    <input
-        type="checkbox"
-        onChange={(event) => setIsBroadCast(event.currentTarget.checked)}
-        checked={isBroadCast}
-      /> 
-    
-    <br />
+          <div className="section-label" style={{ marginTop: 20 }}>Online Users</div>
+          {userlist.length === 0 && (
+            <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "8px 10px" }}>No users yet</div>
+          )}
+          {userlist.map((u, i) => (
+            <div key={i} className="sidebar-item">
+              <div style={{
+                width: 22, height: 22, borderRadius: "50%",
+                background: "linear-gradient(135deg, var(--accent), #a78bfa)",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                fontSize: 10, fontWeight: 700, color: "#fff", flexShrink: 0
+              }}>{initials(u)}</div>
+              <span>{u}</span>
+              <span className="item-dot" />
+            </div>
+          ))}
+        </div>
 
-    <label>Personal One to One DM &nbsp;</label>
-    <input value={toUser} onChange={e=> setToUser(e.target.value)} placeholder="@ Direct Messaging" />
+        {/* User strip */}
+        <div className="user-strip">
+          <div className="user-strip-avatar">{initials(user)}</div>
+          <div className="user-strip-info">
+            <div className="user-strip-name">{user}</div>
+            <div className="user-strip-room">#{room}</div>
+          </div>
+          <button className="edit-btn" onClick={() => { setConnected(false); setMessages([]) }}>Edit</button>
+        </div>
 
+        <div className="sidebar-footer">
+          <div className="server-status">
+            <div className="status-dot" />
+            4 servers · Redis · NeonDB
+          </div>
+        </div>
+      </aside>
+
+      {/* ── Main ── */}
+      <main className="main-area">
+
+        {/* Top bar */}
+        <div className="topbar">
+          <div className="topbar-left">
+            <div className="room-badge">
+              <span className="room-hash">#</span>
+              {room}
+            </div>
+            <div className="topbar-pill">
+              <span className="pill-dot" />
+              {userlist.length} online
+            </div>
+          </div>
+          <div className="topbar-pill" style={{ fontSize: 11 }}>
+            🗄️ NeonDB · ⚡ Redis Pub/Sub · ⚖️ HAProxy LB
+          </div>
+        </div>
+
+        {/* Filter tabs */}
+        <div className="filter-tabs">
+          <button
+            className={`filter-tab ${filter === "group" ? "active" : ""}`}
+            onClick={loadGroup}
+          >
+            💬 Group Messages
+          </button>
+          <button
+            className={`filter-tab ${filter === "dm" ? "active" : ""}`}
+            onClick={loadDM}
+          >
+            🔒 Direct Messages
+          </button>
+        </div>
+
+        {/* Messages */}
+        <div className="messages-area">
+          {visibleMessages.length === 0 ? (
+            <div className="messages-empty">
+              <div className="empty-icon">💭</div>
+              <p>No messages yet. Say hello!</p>
+            </div>
+          ) : (
+            visibleMessages.map((msg, i) => {
+              if (!msg) return null
+
+              // system message
+              if (msg.type === "system" || (!msg.user && msg.data?.includes("has joined"))) {
+                return (
+                  <div key={i} className="msg-system">{msg.data}</div>
+                )
+              }
+
+              const tag = msg.broadcast
+                ? <span className="msg-tag broadcast">📢 Broadcast</span>
+                : msg.unicast
+                  ? <span className="msg-tag unicast">🔒 DM → {msg.toUser || msg.to_user}</span>
+                  : <span className="msg-tag group">💬 Group</span>
+
+              return (
+                <div key={i} className="msg-row">
+                  <div className="msg-avatar">{initials(msg.user)}</div>
+                  <div className="msg-bubble-wrap">
+                    <div className="msg-meta">
+                      <span className="msg-author">{msg.user || "System"}</span>
+                      <span className="msg-time">{fmtTime(msg.time)}</span>
+                      {tag}
+                    </div>
+                    <div className="msg-bubble">
+                      {msg.type === "image"
+                        ? <img src={msg.data} alt="shared" />
+                        : msg.data
+                      }
+                    </div>
+                  </div>
+                </div>
+              )
+            })
+          )}
+          <div ref={msgEndRef} />
+        </div>
+
+        {/* Input bar */}
+        <div className="input-bar">
+          <div className="input-options">
+            {/* Broadcast toggle */}
+            <label className={`opt-toggle ${isBroadCast ? "active" : ""}`}>
+              <input
+                type="checkbox"
+                checked={isBroadCast}
+                onChange={e => setIsBroadCast(e.currentTarget.checked)}
+              />
+              📢 Broadcast
+            </label>
+
+            {/* DM field */}
+            <div className="dm-input-wrap">
+              <span>🔒</span>
+              <input
+                value={toUser}
+                onChange={e => setToUser(e.target.value)}
+                placeholder="DM @username"
+              />
+            </div>
+          </div>
+
+          <div className="input-row">
+            {/* Image upload */}
+            <input
+              type="file"
+              id="img-upload"
+              accept="image/*"
+              style={{ display: "none" }}
+              onChange={e => setImg(e.target.files[0])}
+            />
+            <label htmlFor="img-upload" className={`upload-btn ${img ? "has-file" : ""}`} title="Upload image">
+              {img ? "✅" : "📎"}
+            </label>
+
+            <input
+              className="msg-input"
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              onKeyDown={handleKey}
+              placeholder={`Message #${room}…`}
+            />
+            <button className="send-btn" onClick={send} title="Send">
+              ➤
+            </button>
+          </div>
+
+          {img && (
+            <div style={{ marginTop: 8, fontSize: 12, color: "var(--green)" }}>
+              📎 {img.name} · {Math.round(img.size / 1024)} KB
+              <span
+                style={{ marginLeft: 8, cursor: "pointer", color: "var(--red)" }}
+                onClick={() => setImg(null)}
+              >✕</span>
+            </div>
+          )}
+        </div>
+      </main>
     </div>
-    <br />
-    <button onClick={send}> Send</button>
-    <hr />
-    </div>
-    </div>
-  );
+  )
 }
 
-export default App;
+export default App

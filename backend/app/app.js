@@ -2,7 +2,6 @@ const express = require("express")
 const socketio = require("socket.io")
 const http = require("http")
 
-
 // s1 s2 s3 s4
 const redis = require('redis')
 const cors = require('cors')
@@ -39,7 +38,6 @@ subscriber3.subscribe('bchat-users')
 
 
 const ServeChat = require('./routes/serveChats')
-// const { count } = require("console")
 
 app.use(express.json())
 app.use(cors())
@@ -50,14 +48,14 @@ app.get('/', (req, res)=> {
     res.send(`<h1>BChat Backend ${SERVER_NAME}</h1>`)
 })
 
-const mongoose = require('mongoose')
-const ChatSchema = require('./models/chat')
+// ── NeonDB (PostgreSQL) ────────────────────────────────────────────────────────
+const { initDB } = require('./models/db')
+const { saveChat } = require('./models/chat')
 
-mongoose.connect(process.env.MONGO || "mongodb://localhost:27017/BChat",
-    { useNewUrlParser: true,useUnifiedTopology: true },async (err)=>{
-        if(err) console.log(err.message);
-        else    console.log('DB connection successful');
-});
+initDB()
+  .then(() => console.log('DB initialised successfully'))
+  .catch(err => console.error('DB init error:', err.message))
+// ──────────────────────────────────────────────────────────────────────────────
 
 //creating map of individual clients with socket id for unicast
 var connections = {}
@@ -77,8 +75,12 @@ io.on('connection', socket =>{
         publisher.publish('bchat-chats', msg)
         const data = JSON.parse(msg)
 
-        const Chat = new ChatSchema(data)
-        await Chat.save()   
+        // persist to NeonDB (PostgreSQL) instead of MongoDB
+        try {
+            await saveChat(data)
+        } catch (err) {
+            console.error(`${SERVER_NAME}: DB save error, ${err.message}`)
+        }
 
         if(data.unicast){
             //handling unicast
